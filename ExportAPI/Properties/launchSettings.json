@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "ExportAPI": {
+      "commandName": "Project",
+      "applicationUrl": "http://localhost:5000",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "CONFIG_SERVER": "http://10.150.20.101:8500"
+      }
+    }
+  }
+}
