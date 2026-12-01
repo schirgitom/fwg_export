@@ -18,6 +18,13 @@ public class ExportService : IExportService
         public required HeatMeasurement Measurement { get; init; }
     }
 
+    private sealed class IntervalExportMeasurementItem
+    {
+        public required string CustomerNumber { get; init; }
+        public required string DeviceId { get; init; }
+        public required IntervalMeasurementValue Measurement { get; init; }
+    }
+
     private ICentralClient centralClient = null;
     private IPersistenceClient persistenceClient = null;
 
@@ -126,7 +133,7 @@ public class ExportService : IExportService
                                     {
                                         DateTime measurementLocalDateTime = measurement.CreationDate.DateTime;
 
-                                        /*if (measurementLocalDateTime.Date != requestedLocalDate)
+                                        if (measurementLocalDateTime.Date != requestedLocalDate)
                                         {
                                             log.Debug(
                                                 "Skipping measurement for Device {DeviceID}: requested {RequestedDate}, measurement local date {MeasurementDate}",
@@ -135,7 +142,7 @@ public class ExportService : IExportService
                                                 measurementLocalDateTime.Date
                                             );
                                             continue;
-                                        }*/
+                                        }
                                         exportMeasurements.Add(new ExportMeasurementItem
                                         {
                                             CustomerNumber = customer.CustomerNumber,
@@ -206,5 +213,154 @@ public class ExportService : IExportService
         }
 
         return null;
+    }
+
+    public async Task<byte[]> ExportForInterval(
+        DateTimeOffset from,
+        DateTimeOffset to,
+        string interval
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(interval);
+        if (from >= to)
+        {
+            throw new ArgumentException("'from' must be earlier than 'to'.", nameof(to));
+        }
+
+        try
+        {
+            ExcelPackage.License.SetNonCommercialPersonal("My Name");
+
+            using var package = new ExcelPackage();
+            var ws = package.Workbook.Worksheets.Add("Export");
+            var properties = typeof(IntervalExportRow)
+                .GetProperties()
+                .Where(p => p.GetCustomAttribute<ExcelHeaderAttribute>() != null)
+                .ToList();
+
+            for (int col = 0; col < properties.Count; col++)
+            {
+                var attr = properties[col].GetCustomAttribute<ExcelHeaderAttribute>();
+                ws.Cells[1, col + 1].Value = attr?.HeaderName ?? properties[col].Name;
+                ws.Cells[1, col + 1].Style.Font.Bold = true;
+            }
+
+            List<IntervalExportMeasurementItem> exportMeasurements = new();
+            List<Region> regions = await centralClient.GetRegions();
+            Dictionary<int, Region> regionDictionary = regions.ToDictionary(x => x.Id, x => x);
+            List<Customer> customers = await centralClient.GetCustomersForHeidi();
+
+            if (customers != null)
+            {
+                foreach (Customer customer in customers)
+                {
+                    if (customer == null || customer.SendToHeidi != true)
+                    {
+                        continue;
+                    }
+
+                    log.Information("Working on Customer {Customer}", customer.CustomerNumber);
+                    List<HeatDevice> devices = await centralClient.GetHeatDevicesForCustomer(customer.Id);
+
+                    if (devices == null)
+                    {
+                        log.Debug("No HeatDevices found for Customer {Customer}", customer.Id);
+                        continue;
+                    }
+
+                    foreach (HeatDevice device in devices)
+                    {
+                        if (
+                            !regionDictionary.TryGetValue(device.FK_Region, out Region? region)
+                            || region == null
+                        )
+                        {
+                            log.Warning("Region {Region} not found in List", device.FK_Region);
+                            continue;
+                        }
+
+                        List<IntervalMeasurementValue> measurements =
+                            await persistenceClient.GetIntervalMeasurements(
+                                region,
+                                device.DatabaseName,
+                                interval,
+                                from,
+                                to
+                            );
+
+                        if (measurements == null || measurements.Count == 0)
+                        {
+                            log.Debug(
+                                "No interval measurements found for Device {DeviceID} from {From} to {To}",
+                                device.DeviceID,
+                                from,
+                                to
+                            );
+                            continue;
+                        }
+
+                        foreach (IntervalMeasurementValue measurement in measurements)
+                        {
+                            exportMeasurements.Add(new IntervalExportMeasurementItem
+                            {
+                                CustomerNumber = customer.CustomerNumber,
+                                DeviceId = device.DeviceID,
+                                Measurement = measurement
+                            });
+                        }
+                    }
+                }
+            }
+
+            int row = 2;
+            foreach (IntervalExportMeasurementItem item in exportMeasurements)
+            {
+                IntervalExportRow exportRow = new()
+                {
+                    CustomerNumber = item.CustomerNumber,
+                    DeviceEui = item.DeviceId,
+                    Bucket = item.Measurement.Bucket.DateTime,
+                    Time = item.Measurement.Time.DateTime,
+                    PowerAverage = item.Measurement.PowerAverage,
+                    PowerSum = item.Measurement.PowerSum,
+                    FlowAverage = item.Measurement.FlowAverage,
+                    FlowSum = item.Measurement.FlowSum,
+                    FlowRunAverage = item.Measurement.FlowRunAverage,
+                    ReturnRunAverage = item.Measurement.ReturnRunAverage
+                };
+
+                for (int col = 0; col < properties.Count; col++)
+                {
+                    var prop = properties[col];
+                    var value = prop.GetValue(exportRow);
+
+                    ws.Cells[row, col + 1].Value = value;
+
+                    if (prop.PropertyType == typeof(DateTime))
+                    {
+                        ws.Cells[row, col + 1].Style.Numberformat.Format =
+                            "dd.MM.yyyy HH:mm:ss";
+                    }
+                }
+
+                row++;
+            }
+
+            ws.Cells.AutoFitColumns();
+            log.Information(
+                "Interval export from {From} to {To} with interval {Interval} completed with {MeasurementCount} measurements",
+                from,
+                to,
+                interval,
+                exportMeasurements.Count
+            );
+
+            return package.GetAsByteArray();
+        }
+        catch (Exception e)
+        {
+            log.Error(e, "Error during Interval Export");
+            throw;
+        }
     }
 }

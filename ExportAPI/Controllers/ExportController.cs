@@ -53,4 +53,35 @@ public class ExportController : ControllerBase
 
         return NotFound();
     }
+
+    [HttpGet("ExportForInterval")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ExportForInterval(
+        [FromQuery, Required] DateTimeOffset? from,
+        [FromQuery, Required] DateTimeOffset? to,
+        [FromQuery, Required] string? interval
+    )
+    {
+        if (!from.HasValue || !to.HasValue || string.IsNullOrWhiteSpace(interval))
+        {
+            return BadRequest("The from, to, and interval query parameters are required.");
+        }
+
+        if (from.Value >= to.Value)
+        {
+            return BadRequest("'from' must be earlier than 'to'.");
+        }
+
+        byte[] data = await _Service.ExportForInterval(from.Value, to.Value, interval);
+
+        return new FileContentResult(
+            data,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        {
+            FileDownloadName =
+                $"IntervalExport_{from.Value:yyyyMMddHHmmss}_{to.Value:yyyyMMddHHmmss}.xlsx"
+        };
+    }
 }

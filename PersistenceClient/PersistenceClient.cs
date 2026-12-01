@@ -53,4 +53,50 @@ public class PersistenceClient : IPersistenceClient
 
         return null;
     }
+
+    public async Task<List<IntervalMeasurementValue>> GetIntervalMeasurements(
+        Region line,
+        string database,
+        string interval,
+        DateTimeOffset from,
+        DateTimeOffset to
+    )
+    {
+        log.Debug(
+            "Start Getting Interval Measurements - Database {Database}, Interval {Interval}, From {From}, To {To}",
+            database,
+            interval,
+            from,
+            to
+        );
+
+        try
+        {
+            using var httpclient = new PersistenceAPIHTTPClient(APISettings);
+            IntervalMeasurementsClient intervalClient = new IntervalMeasurementsClient(
+                BaseUrl,
+                httpclient.Client
+            );
+
+            return await intervalClient.IntervalMeasurementsAsync(
+                database,
+                interval,
+                from,
+                to,
+                line
+            );
+        }
+        catch (Exception e)
+        {
+            log.Error(
+                e,
+                "Could not get Interval Measurements - Database {Database}, Interval {Interval}, From {From}, To {To}",
+                database,
+                interval,
+                from,
+                to
+            );
+            throw;
+        }
+    }
 }

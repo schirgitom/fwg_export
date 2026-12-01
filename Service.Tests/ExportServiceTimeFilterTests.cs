@@ -103,6 +103,88 @@ public class ExportServiceTimeFilterTests
         Assert.All(persistence.RequestedDates, calledDate => Assert.Equal(TimeSpan.Zero, calledDate.TimeOfDay));
     }
 
+    [Fact]
+    public async Task ExportForInterval_PassesTimeFilterAndWritesIntervalValues()
+    {
+        ExcelPackage.License.SetNonCommercialPersonal("Test");
+
+        DateTimeOffset from = new(2026, 6, 10, 9, 0, 0, TimeSpan.FromHours(2));
+        DateTimeOffset to = new(2026, 6, 10, 12, 0, 0, TimeSpan.FromHours(2));
+        Region region = CreateRegion(100);
+        Customer customer = CreateCustomer(1, "723");
+        Customer excludedCustomer = CreateCustomer(2, "999");
+        excludedCustomer.SendToHeidi = false;
+
+        List<HeatDevice> devices =
+        [
+            CreateDevice("SERIAL-INTERVAL", "db-interval", region.Id, customer.Id),
+            CreateDevice("SERIAL-EXCLUDED", "db-excluded", region.Id, excludedCustomer.Id)
+        ];
+
+        Dictionary<string, List<IntervalMeasurementValue>> measurements = new()
+        {
+            ["db-interval"] =
+            [
+                new IntervalMeasurementValue
+                {
+                    Bucket = new DateTimeOffset(2026, 6, 10, 9, 0, 0, TimeSpan.FromHours(2)),
+                    Time = new DateTimeOffset(2026, 6, 10, 9, 15, 0, TimeSpan.FromHours(2)),
+                    PowerAverage = 1.25,
+                    PowerSum = 2.5,
+                    FlowAverage = 3.75,
+                    FlowSum = 4.5,
+                    FlowRunAverage = 5.25,
+                    ReturnRunAverage = 6.75
+                },
+                new IntervalMeasurementValue
+                {
+                    Bucket = new DateTimeOffset(2026, 6, 10, 10, 0, 0, TimeSpan.FromHours(2)),
+                    Time = new DateTimeOffset(2026, 6, 10, 10, 15, 0, TimeSpan.FromHours(2)),
+                    PowerAverage = 7.25,
+                    PowerSum = 8.5,
+                    FlowAverage = 9.75,
+                    FlowSum = 10.5,
+                    FlowRunAverage = 11.25,
+                    ReturnRunAverage = 12.75
+                }
+            ]
+        };
+
+        FakeCentralClient central = new(
+            [region],
+            [customer, excludedCustomer],
+            new()
+            {
+                [customer.Id] = [devices[0]],
+                [excludedCustomer.Id] = [devices[1]]
+            }
+        );
+        FakePersistenceClient persistence = new(new(), measurements);
+        ExportService sut = new(central, persistence);
+
+        byte[] result = await sut.ExportForInterval(from, to, "hour");
+
+        using ExcelPackage package = new(new MemoryStream(result));
+        ExcelWorksheet worksheet = package.Workbook.Worksheets["Export"];
+
+        Assert.NotNull(worksheet?.Dimension);
+        Assert.Equal(3, worksheet.Dimension.End.Row);
+        Assert.Equal("Kundennummer", worksheet.Cells[1, 1].GetValue<string>());
+        Assert.Equal("Power Average", worksheet.Cells[1, 5].GetValue<string>());
+        Assert.Equal("723", worksheet.Cells[2, 1].GetValue<string>());
+        Assert.Equal("SERIAL-INTERVAL", worksheet.Cells[2, 2].GetValue<string>());
+        Assert.Equal(new DateTime(2026, 6, 10, 9, 0, 0), worksheet.Cells[2, 3].GetValue<DateTime>());
+        Assert.Equal(new DateTime(2026, 6, 10, 9, 15, 0), worksheet.Cells[2, 4].GetValue<DateTime>());
+        Assert.Equal(1.25, worksheet.Cells[2, 5].GetValue<double>());
+        Assert.Equal(12.75, worksheet.Cells[3, 10].GetValue<double>());
+
+        var request = Assert.Single(persistence.IntervalRequests);
+        Assert.Equal("db-interval", request.Database);
+        Assert.Equal("hour", request.Interval);
+        Assert.Equal(from, request.From);
+        Assert.Equal(to, request.To);
+    }
+
     private static DateTimeOffset CreateLocalDateTimeOffset(int year, int month, int day, int hour, int minute, int second)
     {
         DateTime local = new(year, month, day, hour, minute, second, DateTimeKind.Unspecified);
@@ -179,13 +261,19 @@ public class ExportServiceTimeFilterTests
     private sealed class FakePersistenceClient : IPersistenceClient
     {
         private readonly Dictionary<string, HeatMeasurement> _measurementsByDatabase;
+        private readonly Dictionary<string, List<IntervalMeasurementValue>> _intervalMeasurementsByDatabase;
 
-        public FakePersistenceClient(Dictionary<string, HeatMeasurement> measurementsByDatabase)
+        public FakePersistenceClient(
+            Dictionary<string, HeatMeasurement> measurementsByDatabase,
+            Dictionary<string, List<IntervalMeasurementValue>>? intervalMeasurementsByDatabase = null)
         {
             _measurementsByDatabase = measurementsByDatabase;
+            _intervalMeasurementsByDatabase = intervalMeasurementsByDatabase ?? [];
         }
 
         public List<DateTime> RequestedDates { get; } = [];
+        public List<(Region Region, string Database, string Interval, DateTimeOffset From, DateTimeOffset To)>
+            IntervalRequests { get; } = [];
 
         public Task<HeatMeasurement> GetMeasurementForDay(Region line, string database, DateTime date)
         {
@@ -193,9 +281,20 @@ public class ExportServiceTimeFilterTests
             _measurementsByDatabase.TryGetValue(database, out HeatMeasurement? measurement);
             return Task.FromResult(measurement!);
         }
+
+        public Task<List<IntervalMeasurementValue>> GetIntervalMeasurements(
+            Region line,
+            string database,
+            string interval,
+            DateTimeOffset from,
+            DateTimeOffset to)
+        {
+            IntervalRequests.Add((line, database, interval, from, to));
+            _intervalMeasurementsByDatabase.TryGetValue(database, out List<IntervalMeasurementValue>? measurements);
+            return Task.FromResult(measurements ?? []);
+        }
     }
 }
-
 
 
 
